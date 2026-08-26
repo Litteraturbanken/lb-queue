@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
 from ..config import CloudflareConfig, Environment
 from ..envelope import EventEnvelope
 from ..errors import (
+    DeliverySettledError,
+    EnvelopeValidationError,
     PermanentBackendError,
     RetryableBackendError,
     UnknownChannelError,
@@ -24,6 +29,40 @@ from ._http import (
 )
 
 DEFAULT_BASE_URL = "https://api.cloudflare.com/client/v4"
+
+
+@dataclass(slots=True)
+class CloudflareDelivery:
+    envelope: EventEnvelope
+    attempt: int
+    _backend: CloudflareBackend = field(repr=False)
+    _channel: str = field(repr=False)
+    _lease_id: str = field(repr=False)
+    _settled: bool = field(default=False, init=False, repr=False)
+
+    def _ensure_open(self) -> None:
+        if self._settled:
+            raise DeliverySettledError("delivery has already been settled")
+
+    async def ack(self) -> None:
+        self._ensure_open()
+        await self._backend._settle(
+            self._channel,
+            acks=[{"lease_id": self._lease_id}],
+            retries=[],
+        )
+        self._settled = True
+
+    async def retry(self, *, delay_seconds: int = 0) -> None:
+        self._ensure_open()
+        if type(delay_seconds) is not int or delay_seconds < 0:
+            raise ValueError("delay_seconds must be a non-negative integer")
+        await self._backend._settle(
+            self._channel,
+            acks=[],
+            retries=[{"lease_id": self._lease_id, "delay_seconds": delay_seconds}],
+        )
+        self._settled = True
 
 
 class CloudflareBackend:
@@ -152,6 +191,97 @@ class CloudflareBackend:
             "",
             {"body": envelope.to_dict(), "content_type": "json"},
             operation="publish",
+        )
+
+    @staticmethod
+    def _invalid_pull_response() -> PermanentBackendError:
+        return PermanentBackendError(
+            "Cloudflare queue pull returned an invalid message",
+            error_type="invalid_response",
+        )
+
+    @classmethod
+    def _decode_message(cls, message: Any) -> tuple[EventEnvelope, int, str]:
+        if not isinstance(message, dict):
+            raise cls._invalid_pull_response()
+        lease_id = message.get("lease_id")
+        attempts = message.get("attempts")
+        metadata = message.get("metadata")
+        body = message.get("body")
+        if (
+            not isinstance(lease_id, str)
+            or not lease_id
+            or type(attempts) is not int
+            or attempts < 1
+            or not isinstance(metadata, dict)
+            or metadata.get("CF-Content-Type") != "json"
+            or not isinstance(body, str)
+        ):
+            raise cls._invalid_pull_response()
+        try:
+            decoded = base64.b64decode(body, validate=True)
+            envelope_data = json.loads(decoded)
+            envelope = EventEnvelope.from_dict(envelope_data)
+        except (
+            binascii.Error,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            EnvelopeValidationError,
+        ) as error:
+            raise cls._invalid_pull_response() from error
+        return envelope, attempts, lease_id
+
+    async def receive(
+        self,
+        channel: str,
+        *,
+        max_messages: int = 1,
+        visibility_timeout: int = 600,
+    ) -> list[CloudflareDelivery]:
+        if type(max_messages) is not int or not 1 <= max_messages <= 100:
+            raise ValueError("max_messages must be an integer from 1 through 100")
+        if type(visibility_timeout) is not int or not 1 <= visibility_timeout <= 43_200:
+            raise ValueError(
+                "visibility_timeout must be an integer from 1 through 43200"
+            )
+        response = await self._post(
+            channel,
+            "/pull",
+            {
+                "batch_size": max_messages,
+                "visibility_timeout_ms": visibility_timeout * 1000,
+            },
+            operation="pull",
+        )
+        result = response.get("result")
+        if not isinstance(result, dict) or not isinstance(result.get("messages"), list):
+            raise self._invalid_pull_response()
+        deliveries = []
+        for message in result["messages"]:
+            envelope, attempts, lease_id = self._decode_message(message)
+            deliveries.append(
+                CloudflareDelivery(
+                    envelope=envelope,
+                    attempt=attempts,
+                    _backend=self,
+                    _channel=channel,
+                    _lease_id=lease_id,
+                )
+            )
+        return deliveries
+
+    async def _settle(
+        self,
+        channel: str,
+        *,
+        acks: list[dict[str, str]],
+        retries: list[dict[str, str | int]],
+    ) -> None:
+        await self._post(
+            channel,
+            "/ack",
+            {"acks": acks, "retries": retries},
+            operation="settlement",
         )
 
     async def aclose(self) -> None:

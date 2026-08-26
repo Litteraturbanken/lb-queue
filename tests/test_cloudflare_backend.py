@@ -1,3 +1,4 @@
+import base64
 import json
 from dataclasses import dataclass
 
@@ -8,6 +9,7 @@ from lb_queue.backends.cloudflare import CloudflareBackend
 from lb_queue.config import CloudflareConfig
 from lb_queue.envelope import EventEnvelope
 from lb_queue.errors import (
+    DeliverySettledError,
     PermanentBackendError,
     RetryableBackendError,
     UnknownChannelError,
@@ -35,6 +37,19 @@ class RecordingHttpTransport:
         return self.result
 
 
+class SequenceHttpTransport:
+    def __init__(self, results):
+        self.results = list(results)
+        self.requests = []
+
+    def request(self, method, url, *, headers, body, timeout):
+        self.requests.append(RecordedRequest(method, url, headers, body, timeout))
+        result = self.results.pop(0)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+
 def make_envelope() -> EventEnvelope:
     return EventEnvelope.from_dict(
         {
@@ -58,6 +73,25 @@ def make_backend(transport, *, channels=None) -> CloudflareBackend:
         ),
         transport=transport,
     )
+
+
+def json_response(result: dict, *, status: int = 200) -> HttpResponse:
+    return HttpResponse(
+        status,
+        json.dumps({"success": True, "result": result}).encode(),
+    )
+
+
+def pulled_message(*, lease_id="lease-secret", attempts=2, envelope=None):
+    encoded = base64.b64encode((envelope or make_envelope()).to_bytes()).decode()
+    return {
+        "id": "ephemeral-message-id",
+        "attempts": attempts,
+        "body": encoded,
+        "lease_id": lease_id,
+        "metadata": {"CF-Content-Type": "json"},
+        "timestamp_ms": 1787733600000,
+    }
 
 
 async def test_publish_posts_json_envelope_to_mapped_queue():
@@ -177,3 +211,156 @@ def test_from_env_reads_cloudflare_configuration_without_side_effects():
     )
 
     assert backend.name == "cloudflare"
+
+
+async def test_receive_decodes_base64_json_message_and_pull_options():
+    transport = SequenceHttpTransport(
+        [json_response({"message_backlog_count": 1, "messages": [pulled_message()]})]
+    )
+    backend = make_backend(transport)
+
+    deliveries = await backend.receive(
+        "index.request", max_messages=1, visibility_timeout=600
+    )
+
+    assert deliveries[0].envelope == make_envelope()
+    assert deliveries[0].attempt == 2
+    assert json.loads(transport.requests[0].body) == {
+        "batch_size": 1,
+        "visibility_timeout_ms": 600_000,
+    }
+    assert transport.requests[0].url.endswith("/messages/pull")
+
+
+async def test_receive_returns_empty_list_for_empty_pull():
+    backend = make_backend(
+        RecordingHttpTransport(
+            json_response({"message_backlog_count": 0, "messages": []})
+        )
+    )
+
+    assert await backend.receive("index.request") == []
+
+
+@pytest.mark.parametrize("max_messages", [0, 101, True])
+async def test_receive_rejects_invalid_batch_size_before_http(max_messages):
+    transport = RecordingHttpTransport(json_response({"messages": []}))
+    backend = make_backend(transport)
+
+    with pytest.raises(ValueError, match="max_messages"):
+        await backend.receive("index.request", max_messages=max_messages)
+
+    assert transport.requests == []
+
+
+@pytest.mark.parametrize("visibility_timeout", [0, 43_201, True])
+async def test_receive_rejects_invalid_visibility_timeout_before_http(
+    visibility_timeout,
+):
+    transport = RecordingHttpTransport(json_response({"messages": []}))
+    backend = make_backend(transport)
+
+    with pytest.raises(ValueError, match="visibility_timeout"):
+        await backend.receive("index.request", visibility_timeout=visibility_timeout)
+
+    assert transport.requests == []
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda message: message.pop("lease_id"),
+        lambda message: message.update(lease_id=""),
+        lambda message: message.update(attempts=0),
+        lambda message: message.update(body="not-base64"),
+        lambda message: message.update(metadata={"CF-Content-Type": "text"}),
+    ],
+)
+async def test_receive_rejects_invalid_message_without_exposing_it(mutation):
+    message = pulled_message()
+    mutation(message)
+    backend = make_backend(
+        RecordingHttpTransport(json_response({"messages": [message]}))
+    )
+
+    with pytest.raises(PermanentBackendError) as exc_info:
+        await backend.receive("index.request")
+
+    assert exc_info.value.error_type == "invalid_response"
+    assert "lease-secret" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [None, [], {}, {"messages": None}, {"messages": [{}]}],
+)
+async def test_receive_rejects_malformed_result(result):
+    response = HttpResponse(
+        200,
+        json.dumps({"success": True, "result": result}).encode(),
+    )
+    backend = make_backend(RecordingHttpTransport(response))
+
+    with pytest.raises(PermanentBackendError) as exc_info:
+        await backend.receive("index.request")
+
+    assert exc_info.value.error_type == "invalid_response"
+
+
+async def test_ack_posts_lease_and_is_terminal_without_logging_lease(caplog):
+    transport = SequenceHttpTransport(
+        [
+            json_response({"messages": [pulled_message()]}),
+            json_response({"ackCount": 1, "retryCount": 0, "warnings": {}}),
+        ]
+    )
+    backend = make_backend(transport)
+    delivery = (await backend.receive("index.request"))[0]
+
+    await delivery.ack()
+
+    assert json.loads(transport.requests[1].body) == {
+        "acks": [{"lease_id": "lease-secret"}],
+        "retries": [],
+    }
+    assert transport.requests[1].url.endswith("/messages/ack")
+    assert "lease-secret" not in caplog.text
+    assert "lease-secret" not in repr(delivery)
+    with pytest.raises(DeliverySettledError):
+        await delivery.ack()
+
+
+async def test_retry_posts_lease_and_delay():
+    transport = SequenceHttpTransport(
+        [
+            json_response({"messages": [pulled_message()]}),
+            json_response({"ackCount": 0, "retryCount": 1, "warnings": {}}),
+        ]
+    )
+    backend = make_backend(transport)
+    delivery = (await backend.receive("index.request"))[0]
+
+    await delivery.retry(delay_seconds=40)
+
+    assert json.loads(transport.requests[1].body) == {
+        "acks": [],
+        "retries": [{"lease_id": "lease-secret", "delay_seconds": 40}],
+    }
+
+
+async def test_failed_settlement_remains_retryable():
+    transport = SequenceHttpTransport(
+        [
+            json_response({"messages": [pulled_message()]}),
+            HttpResponse(503, b"{}"),
+            json_response({"ackCount": 1, "retryCount": 0, "warnings": {}}),
+        ]
+    )
+    backend = make_backend(transport)
+    delivery = (await backend.receive("index.request"))[0]
+
+    with pytest.raises(RetryableBackendError):
+        await delivery.ack()
+    await delivery.ack()
+
+    assert len(transport.requests) == 3
