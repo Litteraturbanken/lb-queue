@@ -1,8 +1,8 @@
 import logging
 
-from lb_queue import Queue
+from test_api import RecordingPublisher
 
-from test_api import RecordingObserver, RecordingPublisher
+from lb_queue import Queue
 
 
 async def test_successful_publish_emits_structured_safe_log(caplog):

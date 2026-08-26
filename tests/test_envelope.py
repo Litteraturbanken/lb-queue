@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -23,7 +23,7 @@ def test_create_envelope_preserves_payload_and_utc_timestamp():
         event_id="idx-1",
         producer="test-suite",
         payload={"run_id": "idx-1", "lbworkids": ["lb1"]},
-        occurred_at=datetime(2026, 8, 26, 8, 40, tzinfo=timezone.utc),
+        occurred_at=datetime(2026, 8, 26, 8, 40, tzinfo=UTC),
     )
 
     assert envelope.to_dict() == {

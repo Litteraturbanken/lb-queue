@@ -108,9 +108,7 @@ async def test_publish_records_retryable_failure_without_swallowing_it():
     queue = Queue(FailingPublisher(error), observer=observer)
 
     with pytest.raises(RetryableBackendError) as exc_info:
-        await queue.publish(
-            "index.request", {}, event_id="idx-1", producer="tests"
-        )
+        await queue.publish("index.request", {}, event_id="idx-1", producer="tests")
 
     assert exc_info.value is error
     assert observer.items[-1].outcome == "error"
@@ -132,9 +130,7 @@ async def test_publish_rejects_backend_without_publish_capability():
     queue = Queue(RecordingConsumer([]))
 
     with pytest.raises(UnsupportedOperationError):
-        await queue.publish(
-            "index.request", {}, event_id="idx-1", producer="tests"
-        )
+        await queue.publish("index.request", {}, event_id="idx-1", producer="tests")
 
 
 async def test_receive_delegates_and_wraps_deliveries():
@@ -227,4 +223,3 @@ async def test_module_api_uses_explicitly_configured_backend():
 
     assert lb_queue.get_queue() is configured
     assert backend.published == [("index.request", envelope)]
-

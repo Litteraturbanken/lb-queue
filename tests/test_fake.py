@@ -1,4 +1,5 @@
 import pytest
+from contract import assert_backend_contract
 
 from lb_queue import Queue
 from lb_queue.envelope import EventEnvelope
@@ -8,8 +9,6 @@ from lb_queue.errors import (
     UnknownChannelError,
 )
 from lb_queue.fake import FakeBackend
-
-from contract import assert_backend_contract
 
 
 async def test_fake_backend_round_trip_and_ack():
@@ -64,9 +63,7 @@ async def test_fake_receive_honors_batch_limit_and_keeps_remainder():
 async def test_fake_retry_increments_attempt_and_records_delay():
     backend = FakeBackend()
     queue = Queue(backend)
-    await queue.publish(
-        "index.request", {}, event_id="idx-1", producer="tests"
-    )
+    await queue.publish("index.request", {}, event_id="idx-1", producer="tests")
     first = (await queue.receive("index.request"))[0]
 
     await first.retry(delay_seconds=40)
@@ -83,9 +80,7 @@ async def test_fake_can_inject_one_publish_failure():
     queue = Queue(backend)
 
     with pytest.raises(RetryableBackendError) as exc_info:
-        await queue.publish(
-            "index.request", {}, event_id="idx-1", producer="tests"
-        )
+        await queue.publish("index.request", {}, event_id="idx-1", producer="tests")
     await queue.publish("index.request", {}, event_id="idx-1", producer="tests")
 
     assert exc_info.value is error
@@ -133,12 +128,15 @@ async def test_fake_backend_can_restrict_logical_channels():
     backend = FakeBackend(channels={"index.request"})
 
     with pytest.raises(UnknownChannelError):
-        await backend.publish("svn.postcommit", EventEnvelope.create(
-            event_type="svn.postcommit",
-            event_id="svn-1",
-            producer="tests",
-            payload={},
-        ))
+        await backend.publish(
+            "svn.postcommit",
+            EventEnvelope.create(
+                event_type="svn.postcommit",
+                event_id="svn-1",
+                producer="tests",
+                payload={},
+            ),
+        )
 
 
 async def test_fake_backend_satisfies_reusable_contract():

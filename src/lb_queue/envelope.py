@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Mapping
+from datetime import UTC, datetime
+from typing import Any
 
 from .errors import EnvelopeValidationError, MessageTooLargeError
-
 
 SCHEMA_VERSION = 1
 MAX_ENVELOPE_BYTES = 127_000
@@ -32,7 +32,7 @@ def _utc_timestamp(value: Any) -> str:
         raise EnvelopeValidationError(
             "occurred_at must be a UTC RFC 3339 timestamp ending in Z"
         ) from exc
-    if parsed.utcoffset() != timezone.utc.utcoffset(parsed):
+    if parsed.utcoffset() != UTC.utcoffset(parsed):
         raise EnvelopeValidationError(
             "occurred_at must be a UTC RFC 3339 timestamp ending in Z"
         )
@@ -75,12 +75,10 @@ class EventEnvelope:
         payload: Mapping[str, Any],
         occurred_at: datetime | None = None,
     ) -> EventEnvelope:
-        timestamp = datetime.now(timezone.utc) if occurred_at is None else occurred_at
+        timestamp = datetime.now(UTC) if occurred_at is None else occurred_at
         if timestamp.tzinfo is None or timestamp.utcoffset() is None:
             raise EnvelopeValidationError("occurred_at must include a timezone")
-        timestamp_text = timestamp.astimezone(timezone.utc).isoformat().replace(
-            "+00:00", "Z"
-        )
+        timestamp_text = timestamp.astimezone(UTC).isoformat().replace("+00:00", "Z")
         return cls.from_dict(
             {
                 "schema_version": SCHEMA_VERSION,
@@ -130,7 +128,9 @@ class EventEnvelope:
                 sort_keys=True,
             ).encode("utf-8")
         except (TypeError, ValueError, RecursionError) as exc:
-            raise EnvelopeValidationError("envelope must contain only JSON values") from exc
+            raise EnvelopeValidationError(
+                "envelope must contain only JSON values"
+            ) from exc
         if len(serialized) > MAX_ENVELOPE_BYTES:
             raise MessageTooLargeError(
                 f"serialized envelope exceeds {MAX_ENVELOPE_BYTES} bytes"

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Protocol
-
 
 LOGGER = logging.getLogger("lb_queue")
 
@@ -66,7 +65,7 @@ class QueueObservation:
         if error_type is not None and error_type not in ERROR_TYPES:
             normalized_error = "unknown"
         return cls(
-            timestamp=datetime.now(timezone.utc),
+            timestamp=datetime.now(UTC),
             backend=backend,
             channel=channel,
             operation=operation,
@@ -98,7 +97,9 @@ def _event_name(observation: QueueObservation) -> str:
         base = "queue.delivery"
         if observation.outcome == "error":
             return f"{base}.{observation.operation}_failed"
-        return f"{base}.{'acknowledged' if observation.operation == 'ack' else 'retried'}"
+        return (
+            f"{base}.{'acknowledged' if observation.operation == 'ack' else 'retried'}"
+        )
     suffix = {
         "success": "succeeded",
         "empty": "empty",

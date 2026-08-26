@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from typing import Deque
 
 from .envelope import EventEnvelope
 from .errors import DeliverySettledError, UnknownChannelError
@@ -54,7 +53,7 @@ class FakeBackend:
         self.retry_delays: list[int] = []
         self.fail_next_publish: BaseException | None = None
         self.fail_next_receive: BaseException | None = None
-        self._queues: dict[str, Deque[FakePublishedMessage]] = defaultdict(deque)
+        self._queues: dict[str, deque[FakePublishedMessage]] = defaultdict(deque)
         self._in_flight: dict[int, FakePublishedMessage] = {}
         self._next_message_id = 1
 
