@@ -95,8 +95,8 @@ class CloudflareConfig:
 @dataclass(frozen=True, slots=True)
 class NatsConfig:
     url: str = field(repr=False)
-    username: str = field(repr=False)
-    password: str = field(repr=False)
+    username: str | None = field(repr=False)
+    password: str | None = field(repr=False)
     channels: Mapping[str, str] = field(repr=False)
     stream: str | None = field(default=None, repr=False)
     durables: Mapping[str, str] = field(
@@ -108,10 +108,16 @@ class NatsConfig:
     def from_env(cls, environ: Environment | None = None) -> NatsConfig:
         env = _environment(environ)
         stream = env.get("LB_QUEUE_NATS_STREAM", "").strip() or None
+        username = env.get("LB_QUEUE_NATS_USERNAME", "").strip() or None
+        password = env.get("LB_QUEUE_NATS_PASSWORD", "").strip() or None
+        if (username is None) != (password is None):
+            raise QueueConfigurationError(
+                "LB_QUEUE_NATS_USERNAME and LB_QUEUE_NATS_PASSWORD must be set together"
+            )
         return cls(
             url=_required(env, "LB_QUEUE_NATS_URL"),
-            username=_required(env, "LB_QUEUE_NATS_USERNAME"),
-            password=_required(env, "LB_QUEUE_NATS_PASSWORD"),
+            username=username,
+            password=password,
             channels=_string_mapping(env, "LB_QUEUE_NATS_CHANNELS_JSON", required=True),
             stream=stream,
             durables=_string_mapping(

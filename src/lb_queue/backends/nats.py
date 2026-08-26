@@ -126,13 +126,15 @@ class NatsBackend:
             if self._jetstream is not None:
                 return self._jetstream
             try:
-                client = await self._connector(
-                    self._config.url,
-                    user=self._config.username,
-                    password=self._config.password,
-                    connect_timeout=self._config.connect_timeout,
-                    name="lb-queue",
-                )
+                options = {
+                    "connect_timeout": self._config.connect_timeout,
+                    "name": "lb-queue",
+                }
+                if self._config.username is not None:
+                    options["user"] = self._config.username
+                if self._config.password is not None:
+                    options["password"] = self._config.password
+                client = await self._connector(self._config.url, **options)
                 jetstream = client.jetstream()
             except QueueConfigurationError:
                 raise

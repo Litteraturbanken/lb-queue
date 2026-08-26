@@ -62,14 +62,34 @@ def test_nats_config_allows_publisher_without_stream_or_durables():
     assert config.durables == {}
 
 
+def test_nats_config_allows_anonymous_internal_publisher():
+    env = nats_env()
+    env.pop("LB_QUEUE_NATS_USERNAME")
+    env.pop("LB_QUEUE_NATS_PASSWORD")
+
+    config = NatsConfig.from_env(env)
+
+    assert config.username is None
+    assert config.password is None
+
+
+@pytest.mark.parametrize(
+    "missing", ["LB_QUEUE_NATS_USERNAME", "LB_QUEUE_NATS_PASSWORD"]
+)
+def test_nats_config_rejects_partial_credentials(missing):
+    env = nats_env()
+    env.pop(missing)
+
+    with pytest.raises(QueueConfigurationError, match="must be set together"):
+        NatsConfig.from_env(env)
+
+
 @pytest.mark.parametrize(
     "config_class,env,key",
     [
         (CloudflareConfig, cloudflare_env(), "LB_QUEUE_CLOUDFLARE_ACCOUNT_ID"),
         (CloudflareConfig, cloudflare_env(), "LB_QUEUE_CLOUDFLARE_API_TOKEN"),
         (NatsConfig, nats_env(), "LB_QUEUE_NATS_URL"),
-        (NatsConfig, nats_env(), "LB_QUEUE_NATS_USERNAME"),
-        (NatsConfig, nats_env(), "LB_QUEUE_NATS_PASSWORD"),
     ],
 )
 def test_required_configuration_names_missing_variable(config_class, env, key):

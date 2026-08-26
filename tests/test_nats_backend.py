@@ -150,6 +150,28 @@ async def test_publish_lazily_connects_and_waits_for_jetstream_ack():
     assert client.jetstream_calls == 1
 
 
+async def test_anonymous_publisher_omits_credentials_from_connection_options():
+    config = nats_config()
+    config = NatsConfig(
+        url=config.url,
+        username=None,
+        password=None,
+        channels=config.channels,
+        stream=None,
+        connect_timeout=config.connect_timeout,
+    )
+    backend, connector = make_backend(config=config)
+
+    await backend.publish("index.request", make_envelope())
+
+    assert connector.calls == [
+        (
+            "nats://nats.internal:4222",
+            {"connect_timeout": 3.0, "name": "lb-queue"},
+        )
+    ]
+
+
 async def test_publish_reuses_connection_and_jetstream_context():
     client = FakeNatsClient()
     backend, connector = make_backend(client)
