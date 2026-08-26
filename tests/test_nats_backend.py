@@ -262,6 +262,7 @@ async def test_receive_rejects_invalid_jetstream_message(message):
         await backend.receive("index.request")
 
     assert exc_info.value.error_type == "invalid_response"
+    assert message.acks == 1
 
 
 async def test_delivery_ack_and_delayed_nak_are_terminal():

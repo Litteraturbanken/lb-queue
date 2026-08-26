@@ -232,7 +232,11 @@ class NatsBackend:
             raise mapped from error
         deliveries = []
         for message in messages:
-            envelope, attempt = self._delivery(message)
+            try:
+                envelope, attempt = self._delivery(message)
+            except PermanentBackendError:
+                await self._ack(message)
+                raise
             deliveries.append(
                 NatsDelivery(
                     envelope=envelope,

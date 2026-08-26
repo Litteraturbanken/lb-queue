@@ -290,6 +290,26 @@ async def test_receive_rejects_invalid_message_without_exposing_it(mutation):
     assert "lease-secret" not in str(exc_info.value)
 
 
+async def test_receive_acknowledges_invalid_envelope_to_prevent_poison_loop():
+    message = pulled_message()
+    message["body"] = base64.b64encode(b'{"schema_version":2}').decode()
+    transport = SequenceHttpTransport(
+        [
+            json_response({"messages": [message]}),
+            json_response({"ackCount": 1, "retryCount": 0, "warnings": {}}),
+        ]
+    )
+    backend = make_backend(transport)
+
+    with pytest.raises(PermanentBackendError):
+        await backend.receive("index.request")
+
+    assert json.loads(transport.requests[1].body) == {
+        "acks": [{"lease_id": "lease-secret"}],
+        "retries": [],
+    }
+
+
 @pytest.mark.parametrize(
     "result",
     [None, [], {}, {"messages": None}, {"messages": [{}]}],

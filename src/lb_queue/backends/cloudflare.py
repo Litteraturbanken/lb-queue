@@ -258,7 +258,19 @@ class CloudflareBackend:
             raise self._invalid_pull_response()
         deliveries = []
         for message in result["messages"]:
-            envelope, attempts, lease_id = self._decode_message(message)
+            try:
+                envelope, attempts, lease_id = self._decode_message(message)
+            except PermanentBackendError:
+                lease_id = (
+                    message.get("lease_id") if isinstance(message, dict) else None
+                )
+                if isinstance(lease_id, str) and lease_id:
+                    await self._settle(
+                        channel,
+                        acks=[{"lease_id": lease_id}],
+                        retries=[],
+                    )
+                raise
             deliveries.append(
                 CloudflareDelivery(
                     envelope=envelope,
