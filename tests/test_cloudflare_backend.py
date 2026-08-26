@@ -94,6 +94,21 @@ def pulled_message(*, lease_id="lease-secret", attempts=2, envelope=None):
     }
 
 
+def live_raw_json_message(*, lease_id="lease-secret", attempts=0, envelope=None):
+    return {
+        "id": "ephemeral-message-id",
+        "attempts": attempts,
+        "body": (envelope or make_envelope()).to_bytes().decode(),
+        "lease_id": lease_id,
+        "metadata": {
+            "CF-Content-Type": "json",
+            "CF-msg-delay-secs": "0",
+            "CF-sourceMessageSource": "api",
+        },
+        "timestamp_ms": 1787733600000,
+    }
+
+
 async def test_publish_posts_json_envelope_to_mapped_queue():
     transport = RecordingHttpTransport(HttpResponse(200, b'{"success":true}'))
     backend = make_backend(transport)
@@ -224,12 +239,29 @@ async def test_receive_decodes_base64_json_message_and_pull_options():
     )
 
     assert deliveries[0].envelope == make_envelope()
-    assert deliveries[0].attempt == 2
+    assert deliveries[0].attempt == 3
     assert json.loads(transport.requests[0].body) == {
         "batch_size": 1,
         "visibility_timeout_ms": 600_000,
     }
     assert transport.requests[0].url.endswith("/messages/pull")
+
+
+async def test_receive_decodes_live_raw_json_and_normalizes_first_attempt():
+    transport = SequenceHttpTransport(
+        [
+            json_response(
+                {"message_backlog_count": 1, "messages": [live_raw_json_message()]}
+            ),
+            json_response({"ackCount": 1, "retryCount": 0, "warnings": {}}),
+        ]
+    )
+    backend = make_backend(transport)
+
+    deliveries = await backend.receive("index.request")
+
+    assert deliveries[0].envelope == make_envelope()
+    assert deliveries[0].attempt == 1
 
 
 async def test_receive_returns_empty_list_for_empty_pull():
@@ -271,7 +303,7 @@ async def test_receive_rejects_invalid_visibility_timeout_before_http(
     [
         lambda message: message.pop("lease_id"),
         lambda message: message.update(lease_id=""),
-        lambda message: message.update(attempts=0),
+        lambda message: message.update(attempts=-1),
         lambda message: message.update(body="not-base64"),
         lambda message: message.update(metadata={"CF-Content-Type": "text"}),
     ],

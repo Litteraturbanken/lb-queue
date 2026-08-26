@@ -126,8 +126,8 @@ Cloudflare variables:
 
 An HTTP pull consumer must be enabled for every consumed queue. Consumer tokens
 need both Queues read and write permissions because acknowledgement changes
-queue state. Cloudflare returns JSON messages as base64; the adapter validates
-`CF-Content-Type: json` before decoding them.
+queue state. Cloudflare can return JSON messages as raw JSON or base64; the
+adapter validates `CF-Content-Type: json` before decoding either representation.
 
 NATS variables:
 

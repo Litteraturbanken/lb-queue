@@ -212,15 +212,18 @@ class CloudflareBackend:
             not isinstance(lease_id, str)
             or not lease_id
             or type(attempts) is not int
-            or attempts < 1
+            or attempts < 0
             or not isinstance(metadata, dict)
             or metadata.get("CF-Content-Type") != "json"
             or not isinstance(body, str)
         ):
             raise cls._invalid_pull_response()
         try:
-            decoded = base64.b64decode(body, validate=True)
-            envelope_data = json.loads(decoded)
+            try:
+                envelope_data = json.loads(body)
+            except json.JSONDecodeError:
+                decoded = base64.b64decode(body, validate=True)
+                envelope_data = json.loads(decoded)
             envelope = EventEnvelope.from_dict(envelope_data)
         except (
             binascii.Error,
@@ -229,7 +232,7 @@ class CloudflareBackend:
             EnvelopeValidationError,
         ) as error:
             raise cls._invalid_pull_response() from error
-        return envelope, attempts, lease_id
+        return envelope, attempts + 1, lease_id
 
     async def receive(
         self,
